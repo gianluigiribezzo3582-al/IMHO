@@ -1,0 +1,16 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "imho",
+  "main": "src/index.js",
+  "compatibility_date": "2026-06-01",
+  // Conserva le variabili aggiunte a mano dal pannello Cloudflare (es. TMDB_KEY).
+  "keep_vars": true,
+  "assets": {
+    "directory": "./public",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  // Il database è SQLite dentro un Durable Object: nessuna risorsa da creare a mano.
+  "durable_objects": { "bindings": [{ "name": "IMHO", "class_name": "Imho" }] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Imho"] }]
+}
