@@ -28,12 +28,16 @@ Meglio farlo prima di iniziare: lo stesso film preso da due cataloghi diversi ri
 | Film | TMDB, oppure Cinemeta (dati IMDb) | facoltativa |
 | Serie TV | TMDB, oppure TVmaze | facoltativa |
 | Libri, fumetti | Open Library | no |
-| Manga | MyAnimeList, tramite Jikan | no |
+| Manga | AniList, con MyAnimeList (Jikan) di riserva | no |
 | Album, canzoni | Deezer | no |
 
 Quello che manca si può aggiungere a mano. IMDb non offre un'API ufficiale gratuita.
 
 This product uses the TMDB API but is not endorsed or certified by TMDB.
+
+## Tema e lingua
+
+Il tema chiaro o scuro segue il dispositivo. La lingua anche (italiano o inglese, con l'inglese per tutte le altre) e si può cambiare dalla pagina di accesso o dall'account. I testi sono in `public/i18n.js`.
 
 ## Sicurezza
 

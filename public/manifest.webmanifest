@@ -1,7 +1,6 @@
 {
   "name": "IMHO",
   "short_name": "IMHO",
-  "lang": "it",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#f4f6f4",

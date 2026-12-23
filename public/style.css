@@ -192,6 +192,7 @@ label input:focus { outline: 2px solid var(--green); outline-offset: -1px; }
 @media (min-width: 800px) { .gate { grid-template-columns: 1.1fr 1fr; align-items: end; padding-top: 16vh; } }
 .gate h1 { font-size: clamp(7rem, 26vw, 15rem); font-weight: 900; line-height: 0.75; margin-left: -0.03em; }
 .gate .motto { margin-top: 26px; font-size: 1.125rem; max-width: 24rem; }
+.gate .motto + .link { margin-top: 12px; }
 .gate h2 { font-size: 2.25rem; margin-bottom: 18px; }
 .swap { margin-top: 18px; display: flex; flex-wrap: wrap; gap: 4px 20px; }
 
@@ -209,6 +210,7 @@ label input:focus { outline: 2px solid var(--green); outline-offset: -1px; }
 .work h2 { font-size: 1.5rem; margin-top: 18px; }
 
 .narrow { max-width: 34rem; }
+.narrow .button + div { margin-top: 14px; }
 .narrow section { margin-top: 48px; }
 .narrow h2 { font-size: 2rem; margin-bottom: 10px; }
 .narrow section > p { margin-bottom: 14px; }

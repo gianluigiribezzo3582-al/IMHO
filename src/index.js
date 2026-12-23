@@ -6,14 +6,15 @@ const DAY = 86400_000;
 const SESSION_MS = 60 * DAY;
 const PAGE = 24;
 
+// Gli errori viaggiano come codici: i testi, nelle due lingue, sono in public/i18n.js.
 class HttpError extends Error {
-  constructor(status, message) {
-    super(message);
+  constructor(status, code) {
+    super(code);
     this.status = status;
   }
 }
-const fail = (status, message) => {
-  throw new HttpError(status, message);
+const fail = (status, code) => {
+  throw new HttpError(status, code);
 };
 
 const json = (data, init = {}) =>
@@ -105,7 +106,7 @@ export class Imho extends DurableObject {
       this.sql.exec("INSERT OR REPLACE INTO limits VALUES (?, 1, ?)", key, now + windowMs);
       return;
     }
-    if (row.count >= max) fail(429, "Troppi tentativi. Aspetta qualche minuto e riprova.");
+    if (row.count >= max) fail(429, "too_many");
     this.sql.exec("UPDATE limits SET count = count + 1 WHERE key = ?", key);
   }
 
@@ -146,13 +147,13 @@ export class Imho extends DurableObject {
   // la password non arriva mai al server, che salva solo un hash salato della chiave.
 
   readKey(value) {
-    if (typeof value !== "string" || !/^[0-9a-f]{64}$/.test(value)) fail(400, "Password non valida.");
+    if (typeof value !== "string" || !/^[0-9a-f]{64}$/.test(value)) fail(400, "bad_request");
     return value;
   }
   readName(value) {
     const name = String(value ?? "").trim().toLowerCase();
     if (!/^[a-z0-9_]{3,20}$/.test(name)) {
-      fail(400, "Il nome deve avere da 3 a 20 caratteri: lettere, numeri o _.");
+      fail(400, "bad_name");
     }
     return name;
   }
@@ -179,7 +180,7 @@ export class Imho extends DurableObject {
     } catch (err) {
       if (err instanceof HttpError) return json({ error: err.message }, { status: err.status });
       console.error(err);
-      return json({ error: "Qualcosa è andato storto. Riprova." }, { status: 500 });
+      return json({ error: "generic" }, { status: 500 });
     }
   }
 
@@ -189,14 +190,14 @@ export class Imho extends DurableObject {
     let body = {};
     if (request.method !== "GET") {
       // Protezione CSRF, oltre a SameSite: accetta solo richieste JSON dallo stesso sito.
-      if (request.headers.get("Origin") !== url.origin) fail(403, "Richiesta non consentita.");
-      if (!request.headers.get("Content-Type")?.startsWith("application/json")) fail(415, "Formato non valido.");
+      if (request.headers.get("Origin") !== url.origin) fail(403, "bad_request");
+      if (!request.headers.get("Content-Type")?.startsWith("application/json")) fail(415, "bad_request");
       const text = await request.text();
-      if (text.length > 10_000) fail(413, "Richiesta troppo grande.");
+      if (text.length > 10_000) fail(413, "bad_request");
       try {
         body = JSON.parse(text);
       } catch {}
-      if (!body || typeof body !== "object") fail(400, "Formato non valido.");
+      if (!body || typeof body !== "object") fail(400, "bad_request");
     }
     const ip = request.headers.get("CF-Connecting-IP") || "local";
     const token = await this.readToken(request, url);
@@ -216,7 +217,7 @@ export class Imho extends DurableObject {
         return this.recover(url, body, ip);
     }
 
-    if (!me) fail(401, "Devi accedere.");
+    if (!me) fail(401, "login_required");
 
     switch (route) {
       case "POST /logout":
@@ -242,11 +243,11 @@ export class Imho extends DurableObject {
       case "POST /remove-user":
         return this.removeUser(me, body);
       case "POST /new-invite":
-        if (!me.owner) fail(403, "Solo chi ha creato IMHO può farlo.");
+        if (!me.owner) fail(403, "owner_only");
         this.sql.exec("UPDATE meta SET value = ? WHERE key = 'invite'", randomHex(8));
         return json({ invite: this.meta("invite") });
     }
-    fail(404, "Non trovato.");
+    fail(404, "not_found");
   }
 
   // --- account ---
@@ -258,9 +259,9 @@ export class Imho extends DurableObject {
     // Da qui all'INSERT non ci sono attese: due iscrizioni non possono sovrapporsi.
     const first = !this.one("SELECT 1 FROM users LIMIT 1");
     if (!first && !safeEqual(String(body.invite ?? ""), this.meta("invite"))) {
-      fail(403, "Per iscriverti serve un link di invito valido. Chiedilo a chi è già dentro.");
+      fail(403, "invite_required");
     }
-    if (this.one("SELECT 1 FROM users WHERE name = ?", name)) fail(409, "Questo nome è già preso.");
+    if (this.one("SELECT 1 FROM users WHERE name = ?", name)) fail(409, "name_taken");
     const user = this.one(
       `INSERT INTO users (name, salt, pass, recovery, owner, created)
        VALUES (?, ?, ?, ?, ?, ?) RETURNING id, name, owner`,
@@ -274,7 +275,7 @@ export class Imho extends DurableObject {
     this.limit(`login:${ip}`, 50, 15 * 60_000);
     this.limit(`login-name:${name}`, 100, 3600_000);
     const user = this.one("SELECT * FROM users WHERE name = ?", name);
-    if (!(await this.checkPassword(user, this.readKey(body.key)))) fail(401, "Nome o password sbagliati.");
+    if (!(await this.checkPassword(user, this.readKey(body.key)))) fail(401, "wrong_login");
     this.sql.exec("DELETE FROM limits WHERE key = ?", `login:${ip}:${name}`);
     return this.startSession(url, user);
   }
@@ -287,7 +288,7 @@ export class Imho extends DurableObject {
     const given = await sha256(typed.replace(/[^A-Z0-9]/g, ""));
     const c = await this.credentials(this.readKey(body.key));
     const user = this.one("SELECT * FROM users WHERE name = ?", name);
-    if (!user || !safeEqual(given, user.recovery)) fail(401, "Nome o codice di recupero sbagliati.");
+    if (!user || !safeEqual(given, user.recovery)) fail(401, "wrong_code");
     this.setCredentials(user.id, c);
     return this.startSession(url, user, { recoveryCode: c.code });
   }
@@ -301,7 +302,7 @@ export class Imho extends DurableObject {
   async requirePassword(me, key) {
     this.limit(`confirm:${me.id}`, 10, 15 * 60_000);
     const user = this.one("SELECT * FROM users WHERE id = ?", me.id);
-    if (!(await this.checkPassword(user, this.readKey(key)))) fail(403, "La password attuale è sbagliata.");
+    if (!(await this.checkPassword(user, this.readKey(key)))) fail(403, "wrong_password");
   }
 
   async changePassword(url, me, body) {
@@ -331,10 +332,10 @@ export class Imho extends DurableObject {
   }
 
   removeUser(me, body) {
-    if (!me.owner) fail(403, "Solo chi ha creato IMHO può farlo.");
+    if (!me.owner) fail(403, "owner_only");
     const user = this.one("SELECT id FROM users WHERE name = ?", this.readName(body.name));
-    if (!user) fail(404, "Persona non trovata.");
-    if (user.id === me.id) fail(400, "Non puoi rimuovere te stesso da qui.");
+    if (!user) fail(404, "no_person");
+    if (user.id === me.id) fail(400, "not_yourself");
     this.eraseUser(user.id);
     // Il vecchio link non deve più funzionare per chi è stato rimosso.
     this.sql.exec("UPDATE meta SET value = ? WHERE key = 'invite'", randomHex(8));
@@ -375,7 +376,7 @@ export class Imho extends DurableObject {
       args.push(before);
     }
     if (type) {
-      if (!TYPES.includes(type)) fail(400, "Categoria non valida.");
+      if (!TYPES.includes(type)) fail(400, "bad_request");
       where.push("i.type = ?");
       args.push(type);
     }
@@ -384,7 +385,7 @@ export class Imho extends DurableObject {
       user = this.one(
         `SELECT id, name, (SELECT COUNT(*) FROM recs WHERE user_id = users.id) AS count
          FROM users WHERE name = ?`, params.get("user").toLowerCase());
-      if (!user) fail(404, "Questa persona non è su IMHO.");
+      if (!user) fail(404, "no_person");
       where.push("r.user_id = ?");
       args.push(user.id);
     } else {
@@ -404,22 +405,22 @@ export class Imho extends DurableObject {
 
   item(me, id) {
     const row = this.one("SELECT * FROM items WHERE id = ?", Number(id) || 0);
-    if (!row) fail(404, "Opera non trovata.");
+    if (!row) fail(404, "no_item");
     return { item: this.present(me, row) };
   }
 
   async search(me, params) {
     const type = params.get("type");
     const query = (params.get("q") || "").trim().slice(0, 100);
-    if (!TYPES.includes(type)) fail(400, "Categoria non valida.");
+    if (!TYPES.includes(type)) fail(400, "bad_request");
     if (query.length < 2) return json({ results: [] });
     this.limit(`search:${me.id}`, 60, 60_000);
     let found;
     try {
-      found = await search(type, query, this.env);
+      found = await search(type, query, this.env, params.get("lang") === "it" ? "it" : "en");
     } catch (err) {
       console.error("search", type, err.message);
-      fail(502, "Il catalogo non risponde. Riprova tra poco o aggiungi il titolo a mano.");
+      fail(502, "catalog_down");
     }
     // Ogni risultato è firmato: così nessuno può registrare dati falsi al posto di quelli del catalogo.
     const secret = this.meta("secret");
@@ -440,7 +441,7 @@ export class Imho extends DurableObject {
     let via = null;
     if (body.itemId) {
       itemId = this.one("SELECT id FROM items WHERE id = ?", Number(body.itemId) || 0)?.id;
-      if (!itemId) fail(404, "Opera non trovata.");
+      if (!itemId) fail(404, "no_item");
       if (body.via) {
         via = this.one(
           `SELECT u.id FROM users u JOIN recs r ON r.user_id = u.id
@@ -450,7 +451,7 @@ export class Imho extends DurableObject {
       itemId = this.saveItem(this.manualItem(body.manual));
     } else {
       const data = String(body.data ?? "");
-      if (!safeEqual(await hmac(this.meta("secret"), data), String(body.sig ?? ""))) fail(400, "Risultato non valido.");
+      if (!safeEqual(await hmac(this.meta("secret"), data), String(body.sig ?? ""))) fail(400, "bad_request");
       itemId = this.saveItem(JSON.parse(data));
     }
     this.sql.exec(
@@ -463,8 +464,8 @@ export class Imho extends DurableObject {
     const clean = (v, max) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, max);
     const title = clean(m.title, 200);
     const creator = clean(m.creator, 100);
-    if (!TYPES.includes(m.type)) fail(400, "Categoria non valida.");
-    if (!title) fail(400, "Scrivi almeno il titolo.");
+    if (!TYPES.includes(m.type)) fail(400, "bad_request");
+    if (!title) fail(400, "title_required");
     return {
       type: m.type, source: "manuale", sourceId: `${title}|${creator}`.toLowerCase(),
       title, creator, year: null, cover: "", url: "",

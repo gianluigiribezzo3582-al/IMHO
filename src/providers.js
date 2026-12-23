@@ -5,11 +5,16 @@ export const TYPES = ["film", "serie", "libro", "manga", "fumetto", "album", "ca
 
 const LIMIT = 18;
 
-async function getJSON(url) {
+async function getJSON(url, init = {}) {
   const res = await fetch(url, {
-    headers: { Accept: "application/json", "User-Agent": "IMHO/1.0 (small private social app)" },
-    signal: AbortSignal.timeout(8000),
-    cf: { cacheEverything: true, cacheTtlByStatus: { "200-299": 86400, "300-599": 0 } },
+    ...init,
+    headers: {
+      ...init.headers,
+      Accept: "application/json",
+      "User-Agent": "IMHO/1.0 (small private social app)",
+    },
+    signal: AbortSignal.timeout(6000),
+    cf: init.method ? undefined : { cacheEverything: true, cacheTtlByStatus: { "200-299": 86400, "300-599": 0 } },
   });
   if (!res.ok) throw new Error(`${new URL(url).hostname}: ${res.status}`);
   return res.json();
@@ -18,10 +23,10 @@ async function getJSON(url) {
 const q = encodeURIComponent;
 const year = (v) => Number(String(v ?? "").match(/\d{4}/)?.[0]) || null;
 
-async function tmdb(kind, query, key) {
+async function tmdb(kind, query, key, lang) {
   const path = kind === "film" ? "movie" : "tv";
   const data = await getJSON(
-    `https://api.themoviedb.org/3/search/${path}?language=it-IT&query=${q(query)}&api_key=${q(key)}`,
+    `https://api.themoviedb.org/3/search/${path}?language=${lang === "it" ? "it-IT" : "en-US"}&query=${q(query)}&api_key=${q(key)}`,
   );
   return data.results.map((r) => ({
     source: "TMDB",
@@ -44,7 +49,7 @@ async function cinemeta(query) {
     title: m.name,
     creator: "",
     year: year(m.releaseInfo),
-    cover: m.poster || "",
+    cover: (m.poster || "").replace("/poster/small/", "/poster/medium/"),
     url: `https://www.imdb.com/title/${m.imdb_id || m.id}/`,
   }));
 }
@@ -63,7 +68,9 @@ async function tvmaze(query) {
 }
 
 async function jikan(query) {
-  const data = await getJSON(`https://api.jikan.moe/v4/manga?sfw=true&limit=${LIMIT}&q=${q(query)}`);
+  const data = await getJSON(
+    `https://api.jikan.moe/v4/manga?sfw=true&limit=${LIMIT}&q=${q(query)}`,
+  );
   return data.data.map((m) => ({
     source: "MyAnimeList",
     sourceId: String(m.mal_id),
@@ -76,10 +83,37 @@ async function jikan(query) {
   }));
 }
 
-async function openLibrary(query, comics) {
+// Fonte principale dei manga; Jikan è la riserva. Usa lo stesso codice di MyAnimeList,
+// così un manga resta la stessa opera qualunque sia la fonte.
+async function anilist(query) {
+  const { data } = await getJSON("https://graphql.anilist.co", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      query: `query ($q: String, $n: Int) { Page(perPage: $n) {
+        media(search: $q, type: MANGA, format_not: NOVEL, isAdult: false) {
+          id idMal siteUrl startDate { year } title { romaji english } coverImage { large }
+          staff(sort: RELEVANCE, perPage: 4) { edges { role node { name { full } } } }
+        } } }`,
+      variables: { q: query, n: LIMIT },
+    }),
+  });
+  return data.Page.media.map((m) => ({
+    source: m.idMal ? "MyAnimeList" : "AniList",
+    sourceId: String(m.idMal || m.id),
+    title: m.title.english || m.title.romaji,
+    creator: m.staff.edges.filter((e) => /^(story|art|original)/i.test(e.role))
+      .slice(0, 2).map((e) => e.node.name.full).join(", "),
+    year: year(m.startDate?.year),
+    cover: m.coverImage?.large || "",
+    url: m.idMal ? `https://myanimelist.net/manga/${m.idMal}` : m.siteUrl,
+  }));
+}
+
+async function openLibrary(query, comics, lang) {
   const search = comics ? `${query} subject:comics` : query;
   const data = await getJSON(
-    `https://openlibrary.org/search.json?lang=it&limit=${LIMIT}` +
+    `https://openlibrary.org/search.json?lang=${lang}&limit=${LIMIT}` +
       `&fields=key,title,author_name,first_publish_year,cover_i&q=${q(search)}`,
   );
   return data.docs.map((d) => ({
@@ -108,13 +142,13 @@ async function deezer(kind, query) {
   }));
 }
 
-export async function search(type, query, env) {
+export async function search(type, query, env, lang = "it") {
   const run = {
-    film: () => (env.TMDB_KEY ? tmdb("film", query, env.TMDB_KEY) : cinemeta(query)),
-    serie: () => (env.TMDB_KEY ? tmdb("serie", query, env.TMDB_KEY) : tvmaze(query)),
-    libro: () => openLibrary(query, false),
-    manga: () => jikan(query),
-    fumetto: () => openLibrary(query, true),
+    film: () => (env.TMDB_KEY ? tmdb("film", query, env.TMDB_KEY, lang) : cinemeta(query)),
+    serie: () => (env.TMDB_KEY ? tmdb("serie", query, env.TMDB_KEY, lang) : tvmaze(query)),
+    libro: () => openLibrary(query, false, lang),
+    manga: () => anilist(query).catch(() => jikan(query)),
+    fumetto: () => openLibrary(query, true, lang),
     album: () => deezer("album", query),
     canzone: () => deezer("track", query),
   }[type];
